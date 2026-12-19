@@ -1,29 +1,34 @@
-# VisionClick V2 — prototype Android
+# VisionClick V3 — prototype Android
 
-## Fonctionnalités incluses
-- Capture d’écran Android en série avec MediaProjection.
-- Nombre configurable de 1 à 20 captures.
-- Intervalle configurable, minimum imposé de 500 ms.
-- Délai initial avant la première capture.
-- Notification persistante pendant la session.
-- Arrêt manuel depuis l’application.
-- Import d'une capture et sélection d'une zone par rectangle.
-- Enregistrement local de plusieurs modèles de boutons (texte OCR + couleur moyenne).
+## Nouveautés de cette version
+- Interface réorganisée en sections : capture, liste des captures, création de modèles.
+- Liste persistante des captures enregistrées, numérotées 1, 2, 3… dans l'ordre chronologique.
+- Miniature et date affichées pour chaque capture.
+- Appui sur une ligne pour charger la capture dans l'outil de sélection.
+- Appui long sur une ligne pour ajouter ou modifier la note de tâche associée à cette capture.
+- Bouton d'actualisation de la liste après une session de capture.
+- Nombre de captures de 1 à 20, intervalle minimum 500 ms et délai initial configurable.
+- Modèles de boutons conservés avec texte OCR et couleur moyenne.
 
-## Compilation avec GitHub Actions
-Le projet utilise Android Gradle Plugin 8.7.3, Gradle 8.9, Java 17 et compileSdk 35.
-Le workflow `.github/workflows/build.yml` doit installer `platforms;android-35` et `build-tools;35.0.0`, puis exécuter `gradle assembleDebug`.
+## Compilation
+Android Gradle Plugin 8.7.3, Gradle 8.9, Java 17, compileSdk 35.
+GitHub Actions exécute `gradle assembleDebug` et publie l'APK comme artifact.
 
-## Où trouver les captures ?
-Les captures sont enregistrées dans le stockage privé externe de l’application, dans :
+## Utilisation de la liste
+1. Démarrer une série de captures et accepter l'autorisation Android.
+2. Revenir dans VisionClick et appuyer sur « Actualiser la liste ».
+3. Les images apparaissent sous les numéros 1, 2, 3…
+4. Appuyer sur une image pour l'ouvrir dans la zone de sélection.
+5. Faire un appui long sur une ligne pour écrire la tâche à associer à cette capture.
+
+Les captures sont stockées dans le dossier privé de l'application :
 `Android/data/com.visionclick.app/files/VisionClick/captures`
-Selon Android, un gestionnaire de fichiers peut ne pas afficher directement ce dossier.
 
-## Limites importantes de cette V2
-- Les captures en série fonctionnent après consentement explicite à la boîte de dialogue Android MediaProjection.
-- Android affiche une notification pendant la capture.
-- Les modèles de boutons sont mémorisés (texte OCR et couleur moyenne), mais la recherche automatique de ces modèles dans chaque capture n'est pas encore implémentée.
-- Le délai initial est appliqué avant le démarrage de la série. Le moteur de scénarios conditionnels et les clics via Accessibilité seront une étape ultérieure.
-- Les captures peuvent être limitées ou masquées par certaines applications protégées et les écrans sécurisés Android.
+## Limites actuelles
+- La liste numérotée et les notes de tâches sont fonctionnelles dans cette version.
+- La reconnaissance automatique de correspondances entre les captures et les modèles (texte + couleur + forme) n'est pas encore intégrée.
+- Les notes de tâches sont descriptives : le moteur n'exécute pas encore les scénarios conditionnels.
+- Aucun clic automatique sur d'autres applications n'est effectué par cette version.
+- Les captures nécessitent le consentement Android MediaProjection et peuvent être bloquées par des écrans sécurisés.
 
-N'utilise cette application que pour des captures et actions autorisées. Ne l'utilise pas pour automatiser du spam ou des interactions artificielles sur des services tiers.
+N'utiliser les captures et futures automatisations que sur des interfaces et comptes pour lesquels l'utilisateur est autorisé à intervenir.
