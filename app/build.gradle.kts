@@ -7,10 +7,11 @@ android {
     compileSdk = 35
     defaultConfig {
         applicationId = "com.visionclick.app"
-        minSdk = 26
+        // Android 11 minimum : takeScreenshot() du service d'accessibilité n'existe qu'à partir de l'API 30.
+        minSdk = 30
         targetSdk = 35
-        versionCode = 3
-        versionName = "3.0"
+        versionCode = 4
+        versionName = "4.0"
     }
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
@@ -21,5 +22,6 @@ android {
 dependencies {
     implementation("androidx.core:core-ktx:1.15.0")
     implementation("androidx.activity:activity-ktx:1.10.1")
+    implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.8.1")
     implementation("com.google.mlkit:text-recognition:16.0.1")
 }

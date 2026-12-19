@@ -69,7 +69,7 @@ class CaptureService : Service() {
         }
 
         val alreadyRunning = isRunning
-        targetCount = (intent?.getIntExtra(EXTRA_COUNT, 20) ?: 20).coerceIn(1, 20)
+        targetCount = (intent?.getIntExtra(EXTRA_COUNT, 20) ?: 20).coerceIn(1, MAX_CAPTURES)
         intervalMs = (intent?.getLongExtra(EXTRA_INTERVAL, 500L) ?: 500L).coerceAtLeast(500L)
         initialDelayMs = (intent?.getLongExtra(EXTRA_DELAY, 0L) ?: 0L).coerceAtLeast(0L)
         val resultCode = intent?.getIntExtra(EXTRA_RESULT_CODE, 0) ?: 0
@@ -96,6 +96,14 @@ class CaptureService : Service() {
         stopping = false
         captured = 0
         lastCaptureAt = 0L
+
+        // Limite globale : 50 captures stockées au maximum.
+        val room = MAX_CAPTURES - Store.captureFiles(this).size
+        if (room <= 0) {
+            stopCapture("Limite de $MAX_CAPTURES captures atteinte. Supprime d’anciennes captures.")
+            return START_NOT_STICKY
+        }
+        targetCount = minOf(targetCount, room)
 
         if (resultData == null) {
             stopCapture("Données de capture manquantes.")
