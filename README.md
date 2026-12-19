@@ -1,6 +1,15 @@
 # VisionClick V3 — prototype Android
 
-## Nouveautés de cette version
+## Correctifs V3.1
+- Sélection du rectangle refondue : le défilement de la page ne bloque plus le tracé, poignées pour redimensionner, déplacement du rectangle, zoom à 2 doigts, taille affichée en pixels.
+- Nouveau mode « Dessiner en plein écran » pour tracer précisément un petit bouton.
+- Barre d'état fixe en bas de l'écran, et défilement automatique vers la zone de dessin quand on choisit une capture.
+- Correction d'un plantage de capture (bitmap recyclé quand le padding de ligne est nul).
+- Correction d'un plantage à l'enregistrement d'un modèle couvrant toute l'image.
+- Notification de capture : plus de notification bloquée, message final conservé.
+- Marges des barres système (Android 15), demande de la permission de notification, rotation sans perte de l'image.
+
+## Nouveautés de la version 3
 - Interface réorganisée en sections : capture, liste des captures, création de modèles.
 - Liste persistante des captures enregistrées, numérotées 1, 2, 3… dans l'ordre chronologique.
 - Miniature et date affichées pour chaque capture.

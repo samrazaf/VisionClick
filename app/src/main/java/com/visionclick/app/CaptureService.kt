@@ -38,6 +38,10 @@ class CaptureService : Service() {
         const val ACTION_STOP = "com.visionclick.app.STOP_CAPTURE"
         private const val CHANNEL_ID = "visionclick_capture"
         private const val NOTIFICATION_ID = 2401
+
+        /** Vrai tant qu'une série de captures est en cours (lu par l'interface). */
+        @Volatile
+        var isRunning = false
     }
 
     private var projection: MediaProjection? = null
@@ -64,6 +68,7 @@ class CaptureService : Service() {
             return START_NOT_STICKY
         }
 
+        val alreadyRunning = isRunning
         targetCount = (intent?.getIntExtra(EXTRA_COUNT, 20) ?: 20).coerceIn(1, 20)
         intervalMs = (intent?.getLongExtra(EXTRA_INTERVAL, 500L) ?: 500L).coerceAtLeast(500L)
         initialDelayMs = (intent?.getLongExtra(EXTRA_DELAY, 0L) ?: 0L).coerceAtLeast(0L)
@@ -82,6 +87,15 @@ class CaptureService : Service() {
         } else {
             startForeground(NOTIFICATION_ID, notification)
         }
+
+        if (alreadyRunning && !stopping) {
+            // startForeground vient d'être appelé (obligatoire) ; on ne relance pas une 2e session.
+            return START_NOT_STICKY
+        }
+        isRunning = true
+        stopping = false
+        captured = 0
+        lastCaptureAt = 0L
 
         if (resultData == null) {
             stopCapture("Données de capture manquantes.")
@@ -156,8 +170,13 @@ class CaptureService : Service() {
         val paddedWidth = width + rowPadding / pixelStride
         val paddedBitmap = Bitmap.createBitmap(paddedWidth, height, Bitmap.Config.ARGB_8888)
         paddedBitmap.copyPixelsFromBuffer(buffer)
-        val bitmap = Bitmap.createBitmap(paddedBitmap, 0, 0, width, height)
-        paddedBitmap.recycle()
+        // Si aucun padding, createBitmap renvoie le MÊME bitmap : le recycler faisait
+        // planter la compression JPEG. On ne recadre (et ne recycle) que si nécessaire.
+        val bitmap = if (rowPadding == 0) {
+            paddedBitmap
+        } else {
+            Bitmap.createBitmap(paddedBitmap, 0, 0, width, height).also { paddedBitmap.recycle() }
+        }
 
         val directory = File(getExternalFilesDir(null), "VisionClick/captures")
         if (!directory.exists()) directory.mkdirs()
@@ -176,7 +195,7 @@ class CaptureService : Service() {
         }
     }
 
-    private fun buildNotification(message: String): Notification {
+    private fun buildNotification(message: String, ongoing: Boolean = true): Notification {
         val builder = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             Notification.Builder(this, CHANNEL_ID)
         } else {
@@ -186,7 +205,8 @@ class CaptureService : Service() {
         return builder.setContentTitle("VisionClick")
             .setContentText(message)
             .setSmallIcon(android.R.drawable.ic_menu_camera)
-            .setOngoing(true)
+            .setOngoing(ongoing)
+            .setAutoCancel(!ongoing)
             .build()
     }
 
@@ -206,7 +226,7 @@ class CaptureService : Service() {
     private fun finishOnMain(message: String) {
         if (stopping) return
         stopping = true
-        updateNotification(message)
+        isRunning = false
         virtualDisplay?.release()
         virtualDisplay = null
         reader?.close()
@@ -215,15 +235,26 @@ class CaptureService : Service() {
         projection = null
         handlerThread?.quitSafely()
         handlerThread = null
-        stopForeground(STOP_FOREGROUND_REMOVE)
+        // On garde le message final visible (et supprimable) au lieu de le retirer aussitôt,
+        // et on évite une notification « en cours » qui resterait bloquée.
+        stopForeground(STOP_FOREGROUND_DETACH)
+        (getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager)
+            .notify(NOTIFICATION_ID, buildNotification(message, ongoing = false))
         stopSelf()
     }
 
     override fun onDestroy() {
+        // stopping = true empêche le callback de MediaProjection de republier une notification
+        stopping = true
+        isRunning = false
         virtualDisplay?.release()
+        virtualDisplay = null
         reader?.close()
+        reader = null
         projection?.stop()
+        projection = null
         handlerThread?.quitSafely()
+        handlerThread = null
         super.onDestroy()
     }
 }
