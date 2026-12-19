@@ -16,7 +16,6 @@ class SelectionView(context: Context) : View(context) {
     private var currentY = 0f
     private var hasSelection = false
     private var imageRect = RectF()
-
     private val imagePaint = Paint(Paint.ANTI_ALIAS_FLAG)
     private val shadePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         color = 0x553867D6
@@ -44,7 +43,6 @@ class SelectionView(context: Context) : View(context) {
         val top = (height - drawH) / 2f
         imageRect.set(left, top, left + drawW, top + drawH)
         canvas.drawBitmap(bmp, null, imageRect, imagePaint)
-
         if (hasSelection) {
             val rect = selectionRect()
             canvas.drawRect(rect, shadePaint)
@@ -55,6 +53,7 @@ class SelectionView(context: Context) : View(context) {
     override fun onTouchEvent(event: MotionEvent): Boolean {
         when (event.action) {
             MotionEvent.ACTION_DOWN -> {
+                if (imageRect.width() <= 0 || imageRect.height() <= 0) return false
                 startX = event.x.coerceIn(imageRect.left, imageRect.right)
                 startY = event.y.coerceIn(imageRect.top, imageRect.bottom)
                 currentX = startX; currentY = startY
@@ -78,9 +77,10 @@ class SelectionView(context: Context) : View(context) {
         return true
     }
 
-    private fun selectionRect(): RectF =
-        RectF(minOf(startX, currentX), minOf(startY, currentY),
-            maxOf(startX, currentX), maxOf(startY, currentY))
+    private fun selectionRect() = RectF(
+        minOf(startX, currentX), minOf(startY, currentY),
+        maxOf(startX, currentX), maxOf(startY, currentY)
+    )
 
     fun getSelectedBitmapRect(): android.graphics.Rect? {
         val bmp = bitmap ?: return null
