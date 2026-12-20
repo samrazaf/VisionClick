@@ -8,8 +8,14 @@ vers l'application utilisée juste avant.
 - **Captures limitées à 50** (par série et en stock total). Suppression d'une capture ou de toutes.
 - **Boutons nommés** (Commencer, Tâche suivante, Actualiser ou nom libre), avec **image enregistrée**, texte OCR,
   couleur moyenne, position ; **modification** (nom, seuil de ressemblance, OCR) et **suppression**.
-- **Recherche d'un bouton dans l'écran** : comparaison d'image (grossier puis précis) + contrôle de couleur,
-  puis recherche du texte (OCR) en secours. Résultat « trouvé / non trouvé » avec position.
+- **Détection par lecture des textes affichés** (service d'accessibilité) : aucune capture d'écran pendant l'exécution.
+  Le texte lu sur le bouton lors de l'enregistrement est retrouvé dans l'écran de l'autre application.
+- **Vérification de couleur à une position** (pages web, boutons sans texte) : la couleur moyenne de la zone
+  enregistrée doit correspondre (tolérance réglable). Seule cette option prend une capture, très brève.
+- **Position enregistrée en secours** : si le texte est introuvable, le clic se fait à la position mémorisée
+  (non vérifiée, sauf si la couleur est aussi contrôlée).
+- **Lancement automatique à l'ouverture de VisionClick** : choisir un scénario (section 05) ; au démarrage de
+  l'appli un compte à rebours de 3 s (annulable) le lance, puis VisionClick passe en arrière-plan.
 - **Moteur de scénario** : étapes *Attendre (3, 5, 10 s ou libre)*, *Ouvrir une application*,
   *Revenir à l'application précédente*, *Condition SI le bouton est visible*.
   Chaque condition a une branche **ALORS** et une branche **SINON**, composées d'actions :
@@ -29,6 +35,16 @@ vers l'application utilisée juste avant.
   automatiquement à la fin ou à l'arrêt.
 - Notification avec bouton **ARRÊTER** (sécurité supplémentaire).
 
+## Tâches multiples et enregistrement des actions
+- Tu peux créer **plusieurs tâches** (Tâche 1, Tâche 2…), chacune avec ses propres actions.
+- **⏺ Enregistrer mes actions** (sur une tâche) : une bulle apparaît, tu fais tes appuis et glissements dans l'autre
+  application, ils sont mémorisés avec les pauses entre chaque. « Terminer » les ajoute à la tâche,
+  « Annuler la dernière » retire la dernière action. Tu peux ensuite les modifier (étapes *Appui* / *Glissement*).
+- **Enchaînement** (dans l'éditeur de tâche) : choisir quelle tâche lancer **quand celle-ci est terminée**,
+  et laquelle lancer **si elle échoue** (bouton introuvable après les nouvelles vérifications, règle « Arrêter »).
+  On peut aussi choisir « cette tâche » pour recommencer. Garde-fou : 100 enchaînements maximum.
+- Le bouton ■ Stop de la bulle (ou de la notification) arrête aussi l'enchaînement.
+
 ## Mise en route
 1. Section 00 : autoriser **l'affichage par-dessus les applications** et activer le
    **service d'accessibilité « VisionClick »**.
@@ -45,16 +61,17 @@ vers l'application utilisée juste avant.
 > **SINON** cliquer sur « Actualiser » → attendre 5 s → revérifier (jusqu'à 5 fois)
 
 ## Compilation
-Android Gradle Plugin 8.7.3, Gradle 8.9, Java 17, compileSdk 35, **minSdk 30** (Android 11 : requis par
-`takeScreenshot` du service d'accessibilité). Dépendances ajoutées : kotlinx-coroutines-android.
+Android Gradle Plugin 8.7.3, Gradle 8.9, Java 17, compileSdk 35, **minSdk 29 (Android 10)**. Android 11+ capture via
+`takeScreenshot` du service d'accessibilité ; Android 10 passe par la projection d'écran (`ProjectionService`). Dépendances ajoutées : kotlinx-coroutines-android.
 `gradle assembleDebug` produit l'APK (workflow GitHub Actions inchangé).
 
 ## Limites à connaître
-- Android limite les captures du service d'accessibilité à environ **1 par seconde** : la vérification
-  d'une condition se fait donc toutes les ~1,2 s.
-- Les écrans protégés (`FLAG_SECURE` : banque, DRM, certaines applis) renvoient une capture vide : le bouton
-  sera « non trouvé » (la bulle l'indique).
-- La détection d'image suppose la **même résolution/orientation** que celle des captures d'origine.
+- **Android 10** : la capture n'est demandée que si un scénario vérifie une couleur (bouton « Autoriser la capture »,
+  section 00, à refaire à chaque démarrage). Sans vérification de couleur, aucune capture n'est utilisée.
+- Les conditions sont revérifiées toutes les ~0,8 s (~1,2 s avec vérification de couleur).
+- Certaines applications (jeux, dessins sans texte) n'exposent pas leurs textes : utiliser alors position + couleur.
+- Les positions et couleurs supposent la **même résolution/orientation** que les captures d'origine.
+- Les écrans protégés (banque, DRM) bloquent la vérification de couleur.
 - Pendant un clic automatique (~0,1 s) le verrou laisse passer les touches pour que le geste atteigne
   l'application : un appui de l'utilisateur à cet instant précis n'est pas bloqué.
 - Pour voir ou toucher l'application cible, la bulle se masque quelques instants pendant chaque capture.
