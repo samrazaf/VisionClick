@@ -1,0 +1,3 @@
+<resources>
+    <string name="accessibility_description">VisionClick utilise ce service pour (1) lire les textes affichés à l’écran afin de retrouver les boutons que vous avez enregistrés, (2) effectuer un appui sur ce bouton après votre confirmation si vous l’avez demandée, (3) savoir quelle application est au premier plan pour revenir à la précédente, et (4) vérifier brièvement une couleur à un emplacement si vous l’avez demandé. Rien n’est envoyé sur Internet.</string>
+</resources>
