@@ -7,8 +7,8 @@ android {
     compileSdk = 35
     defaultConfig {
         applicationId = "com.visionclick.app"
-        // Android 11 minimum : takeScreenshot() du service d'accessibilité n'existe qu'à partir de l'API 30.
-        minSdk = 30
+        // Android 10 minimum. Android 10 : capture via MediaProjection ; Android 11+ : takeScreenshot() du service d'accessibilité.
+        minSdk = 29
         targetSdk = 35
         versionCode = 4
         versionName = "4.0"
