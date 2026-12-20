@@ -53,12 +53,13 @@ class MainActivity : ComponentActivity() {
     private lateinit var scenariosContainer: LinearLayout
     private lateinit var capturesContainer: LinearLayout
     private lateinit var captureCountText: TextView
+    private lateinit var autoRunButton: android.widget.Button
     private lateinit var countInput: EditText
     private lateinit var intervalInput: EditText
     private lateinit var delayInput: EditText
     private var loadedBitmap: Bitmap? = null
     private var fullDialog: Dialog? = null
-    private val editor by lazy { ScenarioEditor(this) { refreshScenarios(); status.text = "Scénario enregistré." } }
+    private val editor by lazy { ScenarioEditor(this) { refreshScenarios(); status.text = "Tâche enregistrée." } }
 
     private val imagePicker = registerForActivityResult(ActivityResultContracts.GetContent()) { uri: Uri? ->
         if (uri != null) loadImage(uri)
@@ -87,6 +88,23 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    // Android 10 : projection d'écran permanente pour les scénarios
+    private val scenarioProjection = registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
+        val data = result.data
+        if (result.resultCode == RESULT_OK && data != null) {
+            startForegroundService(Intent(this, ProjectionService::class.java)
+                .putExtra(ProjectionService.EXTRA_CODE, result.resultCode)
+                .putExtra(ProjectionService.EXTRA_DATA, data))
+            status.text = "Capture d’écran autorisée ✔ Tu peux lancer un scénario."
+            scroll.postDelayed({ refreshPermissions() }, 800)
+        } else status.text = "Autorisation de capture refusée."
+    }
+
+    private fun requestScenarioProjection() {
+        val m = getSystemService(Context.MEDIA_PROJECTION_SERVICE) as MediaProjectionManager
+        scenarioProjection.launch(m.createScreenCaptureIntent())
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         buildInterface()
@@ -94,6 +112,7 @@ class MainActivity : ComponentActivity() {
         refreshScenarios()
         refreshCaptures()
         refreshPermissions()
+        if (savedInstanceState == null) scheduleAutoRun()
     }
 
     override fun onResume() {
@@ -125,7 +144,7 @@ class MainActivity : ComponentActivity() {
         content.addView(TextView(this).apply {
             text = "VisionClick V4"; textSize = 30f; setTextColor(Color.WHITE); setTypeface(null, Typeface.BOLD)
         })
-        content.addView(ui.label("Reconnaissance visuelle • Scénarios SI / SINON • Bulle flottante", 13f, Color.LTGRAY))
+        content.addView(ui.label("Lecture des textes à l’écran • Scénarios SI / SINON • Bulle flottante", 13f, Color.LTGRAY))
 
         // ---- 00 Autorisations
         content.addView(ui.sectionTitle("00  ·  Autorisations"))
@@ -137,6 +156,9 @@ class MainActivity : ComponentActivity() {
         content.addView(ui.actionButton("ACTIVER LE SERVICE D’ACCESSIBILITÉ", false) {
             startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
         })
+        if (Build.VERSION.SDK_INT < 30) {
+            content.addView(ui.actionButton("AUTORISER LA CAPTURE (ANDROID 10, POUR LA COULEUR)", false) { requestScenarioProjection() })
+        }
         content.addView(ui.label(
             "Dans Accessibilité → « VisionClick » → activer. Si Android affiche « Paramètre restreint » : " +
                 "Réglages → Applications → VisionClick → menu ⋮ → « Autoriser les paramètres restreints », puis réessaie.",
@@ -210,13 +232,15 @@ class MainActivity : ComponentActivity() {
         content.addView(templatesContainer)
 
         // ---- 05 Scénarios
-        content.addView(ui.sectionTitle("05  ·  Scénarios (SI / SINON)"))
+        content.addView(ui.sectionTitle("05  ·  Tâches (enchaînables)"))
         content.addView(ui.label(
-            "Un scénario enchaîne des étapes : attendre, ouvrir une appli, revenir à la précédente, " +
-                "ou une condition « SI le bouton est visible ALORS … SINON … ».", 13f, ui.MUTED
+            "Une tâche = une liste d’actions : appuis enregistrés, attentes, changement d’appli, conditions « SI le bouton est visible ALORS … SINON … ». " +
+                "Tu peux dire quelle tâche lancer quand une autre est terminée.", 13f, ui.MUTED
         ))
-        content.addView(ui.actionButton("NOUVEAU SCÉNARIO", true) { editor.open(null) })
-        content.addView(ui.actionButton("CRÉER LE SCÉNARIO D’EXEMPLE", false) { createExampleScenario() })
+        content.addView(ui.actionButton("NOUVELLE TÂCHE", true) { editor.open(null) })
+        content.addView(ui.actionButton("CRÉER LA TÂCHE D’EXEMPLE", false) { createExampleScenario() })
+        autoRunButton = ui.actionButton("", false) { chooseAutoRun() }
+        content.addView(autoRunButton)
         scenariosContainer = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         content.addView(scenariosContainer)
 
@@ -265,12 +289,13 @@ class MainActivity : ComponentActivity() {
         val notif = Build.VERSION.SDK_INT < 33 ||
             checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED
         permsText.text = (if (overlay) "✔" else "✖") + " Affichage par-dessus les applications\n" +
-            (if (access) "✔" else "✖") + " Service d’accessibilité (captures d’écran + clics)\n" +
+            (if (access) "✔" else "✖") + " Service d’accessibilité (lecture des textes + clics)\n" +
+            (if (Build.VERSION.SDK_INT < 30) (if (ProjectionService.isActive) "✔" else "✖") + " Capture d’écran (Android 10, seulement pour la vérification de couleur)\n" else "") +
             (if (notif) "✔" else "✖") + " Notifications"
     }
 
     /** Vérifie les autorisations nécessaires aux scénarios ; renvoie le service si tout est prêt. */
-    private fun ensureReady(): AutomationService? {
+    private fun ensureReady(sc: Scenario? = null): AutomationService? {
         if (!Settings.canDrawOverlays(this)) {
             status.text = "Autorise d’abord l’affichage par-dessus les autres applications."
             startActivity(Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:$packageName")))
@@ -280,6 +305,11 @@ class MainActivity : ComponentActivity() {
         if (svc == null) {
             status.text = "Active le service d’accessibilité « VisionClick »."
             startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
+            return null
+        }
+        if (sc != null && Build.VERSION.SDK_INT < 30 && Store.scenarioUsesColor(this, sc) && !ProjectionService.isActive) {
+            status.text = "Android 10 : ce scénario vérifie une couleur, autorise la capture d’écran puis relance."
+            requestScenarioProjection()
             return null
         }
         return svc
@@ -504,10 +534,12 @@ class MainActivity : ComponentActivity() {
                     name = typedName.ifBlank { if (text == "Bouton sans texte") "Bouton" else text.lines().first() },
                     text = text, color = colorText,
                     x = left, y = top, width = right - left, height = bottom - top, savedAt = now,
-                    useOcr = Matcher.usableText(text)
+                    useText = Matcher.usableText(text),
+                    useColor = !Matcher.usableText(text),
+                    usePosition = !Matcher.usableText(text)
                 )
                 Store.addTemplate(this, template, crop)
-                status.text = "Bouton « ${template.name} » enregistré (image + texte + couleur $colorText)."
+                status.text = "Bouton « ${template.name} » enregistré (texte lu : ${text.lines().first()} · couleur $colorText)."
                 nameInput.setText("")
                 refreshTemplates()
                 selectionView.clearSelection()
@@ -542,7 +574,11 @@ class MainActivity : ComponentActivity() {
             d.addView(ui.label(t.displayName, 15f, Color.WHITE))
             d.addView(ui.label(
                 "Texte : ${t.text.replace('\n', ' ')} · ${t.color} · ${t.width}×${t.height} px\n" +
-                    "Seuil ${(t.threshold * 100).toInt()} % · texte (OCR) ${if (t.useOcr) "oui" else "non"}",
+                    "Détection : " + listOfNotNull(
+                    if (t.useText) "texte" else null,
+                    if (t.useColor) "couleur (±${t.colorTolerance})" else null,
+                    if (t.usePosition) "position" else null
+                ).ifEmpty { listOf("aucune !") }.joinToString(" + "),
                 11f, 0xFF9EACC2.toInt()
             ))
             card.addView(d)
@@ -565,20 +601,24 @@ class MainActivity : ComponentActivity() {
     private fun editTemplate(t: ButtonTemplate) {
         val box = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(ui.dp(20), ui.dp(8), ui.dp(20), 0) }
         val nameField = EditText(this).apply { setText(t.name); hint = "Nom" }
-        val thrField = EditText(this).apply {
-            setText((t.threshold * 100).toInt().toString()); hint = "Seuil de ressemblance (50 à 99 %)"
+        val tolField = EditText(this).apply {
+            setText(t.colorTolerance.toString()); hint = "Tolérance de couleur (0 = exacte, 60 conseillé)"
             inputType = android.text.InputType.TYPE_CLASS_NUMBER
         }
-        val ocr = CheckBox(this).apply { text = "Chercher aussi le texte du bouton (OCR) si l’image ne correspond pas"; isChecked = t.useOcr }
-        box.addView(nameField); box.addView(thrField); box.addView(ocr)
+        val cText = CheckBox(this).apply { text = "Retrouver le bouton par son texte affiché"; isChecked = t.useText }
+        val cColor = CheckBox(this).apply { text = "Vérifier la couleur à l’emplacement (capture brève, plus précis sur une page web)"; isChecked = t.useColor }
+        val cPos = CheckBox(this).apply { text = "Utiliser la position enregistrée (si le texte est introuvable, ou pour la couleur)"; isChecked = t.usePosition }
+        box.addView(nameField); box.addView(cText); box.addView(cColor); box.addView(cPos); box.addView(tolField)
         AlertDialog.Builder(this).setTitle("Modifier le bouton").setView(box)
             .setNegativeButton("Annuler", null)
             .setPositiveButton("Enregistrer") { _, _ ->
                 val all = Store.loadTemplates(this)
                 all.firstOrNull { it.id == t.id }?.let {
                     it.name = nameField.text.toString().trim().ifBlank { it.text }
-                    it.threshold = ((thrField.text.toString().toIntOrNull() ?: 80).coerceIn(50, 99)) / 100f
-                    it.useOcr = ocr.isChecked
+                    it.useText = cText.isChecked
+                    it.useColor = cColor.isChecked
+                    it.usePosition = cPos.isChecked
+                    it.colorTolerance = (tolField.text.toString().toIntOrNull() ?: 60).coerceIn(0, 441)
                 }
                 Store.saveTemplates(this, all)
                 refreshTemplates()
@@ -604,19 +644,51 @@ class MainActivity : ComponentActivity() {
 
     // ----------------------------------------------------------- scénarios
 
+    private fun chooseAutoRun() {
+        val list = Store.loadScenarios(this)
+        val names = (listOf("Aucun (pas de lancement automatique)") + list.map { it.name }).toTypedArray()
+        AlertDialog.Builder(this).setTitle("À l’ouverture de VisionClick, lancer la tâche :")
+            .setItems(names) { _, w ->
+                Store.setAutorunId(this, if (w == 0) "" else list[w - 1].id)
+                refreshScenarios()
+            }.show()
+    }
+
+    /** À l'ouverture de l'appli : compte à rebours de 3 s (annulable), puis le scénario choisi démarre. */
+    private fun scheduleAutoRun() {
+        val sc = Store.loadScenarios(this).firstOrNull { it.id == Store.autorunId(this) } ?: return
+        if (!Settings.canDrawOverlays(this) || AutomationService.instance == null) {
+            status.text = "Lancement automatique impossible : autorisations manquantes (section 00)."
+            return
+        }
+        var cancelled = false
+        val dlg = AlertDialog.Builder(this).setTitle("Démarrage automatique")
+            .setMessage("« ${sc.name} » démarre dans 3 secondes.")
+            .setCancelable(false)
+            .setNegativeButton("Annuler") { _, _ -> cancelled = true }
+            .setPositiveButton("Lancer maintenant") { _, _ -> cancelled = true; launchScenario(sc) }
+            .show()
+        scroll.postDelayed({
+            if (!cancelled && !isFinishing && dlg.isShowing) { dlg.dismiss(); launchScenario(sc) }
+        }, 3000)
+    }
+
     private fun refreshScenarios() {
         if (!::scenariosContainer.isInitialized) return
+        val autoName = Store.loadScenarios(this).firstOrNull { it.id == Store.autorunId(this) }?.name
+        autoRunButton.text = "LANCEMENT À L’OUVERTURE : " + (autoName ?: "AUCUN")
         scenariosContainer.removeAllViews()
         val list = Store.loadScenarios(this)
         if (list.isEmpty()) {
-            scenariosContainer.addView(ui.label("Aucun scénario. Crée-en un, ou génère l’exemple après avoir enregistré 3 boutons.", 13f, Color.WHITE))
+            scenariosContainer.addView(ui.label("Aucune tâche. Crée-en une (ou enregistre tes actions), ou génère l’exemple après avoir enregistré 3 boutons.", 13f, Color.WHITE))
             return
         }
         list.forEach { sc ->
             val card = ui.card()
             card.addView(ui.label(sc.name, 16f, Color.WHITE))
             card.addView(ui.label(
-                "${sc.steps.size} étape(s) · ${sc.repeat} tour(s) · verrouillage de l’écran : ${if (sc.lockOnStart) "oui" else "non"}",
+                "${sc.steps.size} étape(s) · ${sc.repeat} tour(s) · verrouillage : ${if (sc.lockOnStart) "oui" else "non"}\n" +
+                    "Si terminée → ${nextLabel(sc.nextOnDone, list)} · Si échec → ${nextLabel(sc.nextOnFail, list)}",
                 12f, ui.MUTED
             ))
             card.addView(ui.buttonRow(
@@ -631,14 +703,25 @@ class MainActivity : ComponentActivity() {
                         }.show()
                 }
             ))
+            card.addView(ui.actionButton("⏺ ENREGISTRER MES ACTIONS (appuis, glissements)", false) {
+                val svc = ensureReady() ?: return@actionButton
+                svc.startRecording(sc.id)
+                status.text = "Enregistrement : va dans l’autre application et fais tes actions."
+                moveTaskToBack(true)
+            })
             scenariosContainer.addView(card)
         }
     }
 
+    private fun nextLabel(id: String, all: List<Scenario>): String = when {
+        id.isBlank() -> "aucune"
+        else -> all.firstOrNull { it.id == id }?.name ?: "(supprimée)"
+    }
+
     private fun launchScenario(sc: Scenario) {
-        val svc = ensureReady() ?: return
+        val svc = ensureReady(sc) ?: return
         Store.setSelectedScenario(this, sc.id)
-        status.text = "Scénario « ${sc.name} » lancé : suis la bulle flottante."
+        status.text = "Tâche « ${sc.name} » lancée : suis la bulle flottante."
         svc.startScenario(sc.id)
         moveTaskToBack(true)
     }
@@ -668,6 +751,6 @@ class MainActivity : ComponentActivity() {
         })
         Store.upsertScenario(this, sc)
         refreshScenarios()
-        status.text = "Scénario d’exemple créé."
+        status.text = "Tâche d’exemple créée."
     }
 }

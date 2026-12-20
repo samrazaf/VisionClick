@@ -42,6 +42,10 @@ class OverlayController(private val ctx: Context) {
     var onOpenApp: () -> Unit = {}
     var onCycle: (Int) -> Unit = {}
     var onClose: () -> Unit = {}
+    var onRecordGesture: (Int, Int, Int, Int, Boolean) -> Unit = { _, _, _, _, _ -> }
+    var onRecFinish: () -> Unit = {}
+    var onRecUndo: () -> Unit = {}
+    var onRecPrevApp: () -> Unit = {}
 
     private val wm = ctx.getSystemService(Context.WINDOW_SERVICE) as WindowManager
     private val density = ctx.resources.displayMetrics.density
@@ -55,6 +59,9 @@ class OverlayController(private val ctx: Context) {
     private var captureMode = false
     private var panelAttached = false
     private var lockAttached = false
+    private var recAttached = false
+    var recording = false
+        private set
     private var highlightAttached = false
 
     private val overlayType = WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY
@@ -161,6 +168,16 @@ class OverlayController(private val ctx: Context) {
         addView(row().apply { addView(lockBtn); addView(prevBtn); addView(openBtn) })
     }
 
+    private val recControls = LinearLayout(ctx).apply {
+        orientation = LinearLayout.VERTICAL
+        visibility = View.GONE
+        addView(row().apply {
+            addView(button("■ Terminer", 0xFF16A34A.toInt()) { onRecFinish() })
+            addView(button("↶ Annuler la dernière", 0xFF475569.toInt()) { onRecUndo() })
+        })
+        addView(row().apply { addView(button("↩ Appli préc. (enregistrée)", 0xFF475569.toInt()) { onRecPrevApp() }) })
+    }
+
     private val unlockRunnable = Runnable { setLocked(false) }
     private val unlockBtn = Button(ctx).apply {
         isAllCaps = false
@@ -190,6 +207,7 @@ class OverlayController(private val ctx: Context) {
         addView(body)
         addView(askBox)
         addView(controls)
+        addView(recControls)
         addView(unlockBtn)
     }
 
@@ -231,6 +249,38 @@ class OverlayController(private val ctx: Context) {
 
     private val lockView = LockView()
     private val lockParams = WindowManager.LayoutParams(
+        ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT, overlayType,
+        WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
+            WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS,
+        PixelFormat.TRANSLUCENT
+    ).apply { layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS }
+
+    // ---------------------------------------------- enregistrement des actions
+
+    private inner class RecordView : View(ctx) {
+        private val p = Paint().apply { style = Paint.Style.STROKE; strokeWidth = dp(4).toFloat(); color = 0xCCDC2626.toInt() }
+        private var sx = 0f
+        private var sy = 0f
+        override fun onDraw(canvas: Canvas) {
+            val h = p.strokeWidth / 2
+            canvas.drawRect(h, h, width - h, height - h, p)
+        }
+        override fun onTouchEvent(e: MotionEvent): Boolean {
+            when (e.actionMasked) {
+                MotionEvent.ACTION_DOWN -> { sx = e.rawX; sy = e.rawY }
+                MotionEvent.ACTION_UP -> {
+                    val dx = e.rawX - sx
+                    val dy = e.rawY - sy
+                    val swipe = kotlin.math.hypot(dx.toDouble(), dy.toDouble()) > dp(24)
+                    onRecordGesture(sx.toInt(), sy.toInt(), e.rawX.toInt(), e.rawY.toInt(), swipe)
+                }
+            }
+            return true
+        }
+    }
+
+    private val recordView = RecordView()
+    private val recordParams = WindowManager.LayoutParams(
         ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT, overlayType,
         WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
             WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS,
@@ -368,12 +418,26 @@ class OverlayController(private val ctx: Context) {
         refresh()
     }
 
+    fun setRecording(on: Boolean) {
+        if (on == recording) return
+        recording = on
+        if (on) {
+            if (!recAttached && canDraw()) { wm.addView(recordView, recordParams); recAttached = true }
+            if (panelAttached) { runCatching { wm.removeView(panel) }; wm.addView(panel, panelParams) }
+        } else if (recAttached) {
+            runCatching { wm.removeView(recordView) }
+            recAttached = false
+        }
+        refresh()
+    }
+
     /** Masque la bulle, le cadre et le verrou le temps d'une capture, pour qu'ils n'apparaissent pas dessus. */
     fun setCaptureMode(on: Boolean) {
         captureMode = on
         val a = if (on) 0f else 1f
         panel.alpha = a
         lockView.alpha = a
+        recordView.alpha = a
         highlightView.alpha = a
     }
 
@@ -386,6 +450,7 @@ class OverlayController(private val ctx: Context) {
         }
         apply(panelParams, panel, panelAttached)
         apply(lockParams, lockView, lockAttached)
+        apply(recordParams, recordView, recAttached)
     }
 
     fun showHighlight(rect: Rect, label: String, ok: Boolean, durationMs: Long = 1600) {
@@ -408,6 +473,8 @@ class OverlayController(private val ctx: Context) {
         handler.removeCallbacksAndMessages(null)
         if (panelAttached) runCatching { wm.removeView(panel) }
         if (lockAttached) runCatching { wm.removeView(lockView) }
+        if (recAttached) runCatching { wm.removeView(recordView) }
+        recAttached = false; recording = false
         if (highlightAttached) runCatching { wm.removeView(highlightView) }
         panelAttached = false; lockAttached = false; highlightAttached = false; locked = false
     }
@@ -422,17 +489,18 @@ class OverlayController(private val ctx: Context) {
                 UiState.IDLE -> Color.GRAY
             }
         )
-        title.text = if (locked) "VisionClick 🔒" else "VisionClick"
+        title.text = if (locked) "VisionClick 🔒" else if (recording) "VisionClick ⏺ Enregistrement" else "VisionClick"
         startPauseBtn.text = when (state) {
             UiState.IDLE -> "▶ Démarrer"
             UiState.RUNNING -> "⏸ Pause"
             UiState.PAUSED -> "▶ Reprendre"
         }
         stopBtn.visibility = if (state == UiState.IDLE) View.GONE else View.VISIBLE
-        scenarioRow.visibility = if (state == UiState.IDLE && !locked) View.VISIBLE else View.GONE
-        closeBtn.visibility = if (state == UiState.IDLE) View.VISIBLE else View.GONE
+        scenarioRow.visibility = if (state == UiState.IDLE && !locked && !recording) View.VISIBLE else View.GONE
+        closeBtn.visibility = if (state == UiState.IDLE && !recording) View.VISIBLE else View.GONE
         body.visibility = if (collapsed) View.GONE else View.VISIBLE
-        controls.visibility = if (locked) View.GONE else View.VISIBLE
+        controls.visibility = if (locked || recording) View.GONE else View.VISIBLE
+        recControls.visibility = if (recording) View.VISIBLE else View.GONE
         unlockBtn.visibility = if (locked) View.VISIBLE else View.GONE
     }
 }

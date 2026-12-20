@@ -13,8 +13,13 @@ import android.content.IntentFilter
 import android.graphics.Bitmap
 import android.graphics.Path
 import android.graphics.drawable.Icon
+import android.os.Build
+import android.os.SystemClock
+import androidx.annotation.RequiresApi
 import android.view.Display
+import android.graphics.Rect
 import android.view.accessibility.AccessibilityEvent
+import android.view.accessibility.AccessibilityNodeInfo
 import androidx.core.content.ContextCompat
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -44,6 +49,7 @@ class AutomationService : AccessibilityService() {
         private const val NOTIF_ID = 2402
         private const val ERR_INTERVAL_TOO_SHORT = 3
         const val ERR_SECURE_WINDOW = 6
+        const val ERR_NO_PROJECTION = -1   // Android 10 : autorisation de capture absente
     }
 
     lateinit var ui: OverlayController
@@ -52,6 +58,12 @@ class AutomationService : AccessibilityService() {
     private val shotExecutor = Executors.newSingleThreadExecutor()
     private var engineJob: Job? = null
     private var engine: ScenarioEngine? = null
+    private var currentScenario: Scenario? = null
+    private var chainCount = 0
+    private var chainJob: Job? = null
+    private var recSteps = mutableListOf<Step>()
+    private var recScenarioId = ""
+    private var recLast = 0L
 
     @Volatile
     var lastShotError = 0
@@ -81,6 +93,10 @@ class AutomationService : AccessibilityService() {
             c.onPauseResume = { togglePause() }
             c.onStop = { stopScenario("Scénario arrêté.") }
             c.onPrevApp = { goToPreviousApp() }
+            c.onRecordGesture = { x1, y1, x2, y2, swipe -> onRecorded(x1, y1, x2, y2, swipe) }
+            c.onRecFinish = { finishRecording() }
+            c.onRecUndo = { undoRecording() }
+            c.onRecPrevApp = { addRecStep(Step(StepType.BACK_APP, seconds = 2)); goToPreviousApp() }
             c.onOpenApp = {
                 startActivity(Intent(this, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
             }
@@ -153,18 +169,26 @@ class AutomationService : AccessibilityService() {
         ui.setScenarioName(next.name)
     }
 
-    fun startScenario(id: String?) {
-        if (isRunning) { ui.banner("Un scénario est déjà en cours.", OverlayController.Tone.WARN); return }
+    fun startScenario(id: String?, chained: Boolean = false) {
+        if (isRunning) { ui.banner("Une tâche est déjà en cours.", OverlayController.Tone.WARN); return }
+        if (ui.recording) { ui.banner("Termine d’abord l’enregistrement.", OverlayController.Tone.WARN); return }
+        if (!chained) { chainCount = 0; chainJob?.cancel(); chainJob = null }
         val sc = Store.loadScenarios(this).firstOrNull { it.id == id } ?: Store.loadScenarios(this).firstOrNull()
         if (!showPanel()) return
-        if (sc == null) { ui.banner("Aucun scénario à lancer.", OverlayController.Tone.ERROR); return }
+        if (sc == null) { ui.banner("Aucune tâche à lancer.", OverlayController.Tone.ERROR); return }
+        if (Build.VERSION.SDK_INT < 30 && Store.scenarioUsesColor(this, sc) && !ProjectionService.isActive) {
+            ui.banner("Android 10 : cette tâche vérifie une couleur. Autorise la capture dans VisionClick (section 00).", OverlayController.Tone.ERROR)
+            ui.setState(OverlayController.UiState.IDLE)
+            return
+        }
+        currentScenario = sc
         Store.setSelectedScenario(this, sc.id)
         ui.setScenarioName(sc.name)
         ui.setState(OverlayController.UiState.RUNNING)
-        if (sc.lockOnStart) ui.setLocked(true)
+        ui.setLocked(sc.lockOnStart)
         val eng = ScenarioEngine(this, ui, sc)
         engine = eng
-        postNotification("Scénario en cours : ${sc.name}")
+        postNotification("Tâche en cours : ${sc.name}")
         engineJob = scope.launch {
             val message = try {
                 eng.run()
@@ -178,16 +202,33 @@ class AutomationService : AccessibilityService() {
     }
 
     private fun finishScenario(message: String) {
+        val eng = engine
+        val sc = currentScenario
+        engine = null
+        val nextId = when (eng?.outcome) {
+            Outcome.DONE -> sc?.nextOnDone
+            Outcome.FAILED -> sc?.nextOnFail
+            else -> null
+        } ?: ""
+        val next = if (nextId.isNotBlank()) Store.loadScenarios(this).firstOrNull { it.id == nextId } else null
         ui.hideAsk()
+        if (next != null && chainCount < 100) {
+            chainCount++
+            ui.banner("➡ $message — suite : « ${next.name} » dans 2 s", OverlayController.Tone.INFO)
+            chainJob = scope.launch { delay(2000); startScenario(next.id, true) }
+            return
+        }
         ui.setLocked(false)
         ui.setState(OverlayController.UiState.IDLE)
-        ui.banner(message, OverlayController.Tone.OK)
-        engine = null
+        ui.banner(if (next != null) "$message (limite d’enchaînement atteinte)" else message, OverlayController.Tone.OK)
+        chainCount = 0
         (getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager).cancel(NOTIF_ID)
     }
 
     fun stopScenario(message: String) {
-        if (!isRunning) return
+        val chaining = chainJob?.isActive == true
+        if (!isRunning && !chaining) return
+        chainJob?.cancel(); chainJob = null; chainCount = 0
         engineJob?.cancel()
         engineJob = null
         engine = null
@@ -196,6 +237,60 @@ class AutomationService : AccessibilityService() {
         ui.setState(OverlayController.UiState.IDLE)
         ui.banner(message, OverlayController.Tone.WARN)
         (getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager).cancel(NOTIF_ID)
+    }
+
+    // ------------------------------------------------------------ enregistrement des actions
+
+    fun startRecording(id: String) {
+        if (isRunning) { ui.banner("Arrête d’abord la tâche en cours.", OverlayController.Tone.WARN); return }
+        val sc = Store.loadScenarios(this).firstOrNull { it.id == id } ?: return
+        if (!showPanel()) return
+        recScenarioId = id
+        recSteps = mutableListOf()
+        recLast = 0L
+        ui.setScenarioName(sc.name)
+        ui.setRecording(true)
+        ui.banner("⏺ Fais tes actions dans l’autre application : appuis et glissements sont mémorisés (avec les pauses).", OverlayController.Tone.INFO)
+    }
+
+    private fun recCount() = recSteps.count { it.type != StepType.WAIT }
+
+    private fun addRecStep(step: Step) {
+        val now = SystemClock.elapsedRealtime()
+        if (recLast != 0L) {
+            val gap = (now - recLast) / 1000
+            if (gap >= 1) recSteps.add(Step(StepType.WAIT, seconds = gap.toInt().coerceIn(1, 60)))
+        }
+        recSteps.add(step)
+        recLast = now
+        ui.banner("⏺ ${recCount()} action(s) enregistrée(s)", OverlayController.Tone.OK)
+    }
+
+    private fun onRecorded(x1: Int, y1: Int, x2: Int, y2: Int, swipe: Boolean) {
+        addRecStep(if (swipe) Step(StepType.SWIPE, x = x1, y = y1, x2 = x2, y2 = y2) else Step(StepType.TAP, x = x1, y = y1))
+        // l'appui de l'utilisateur a été absorbé : on le rejoue pour que l'application le reçoive
+        scope.launch { gesture(x1, y1, x2, y2, if (swipe) 300 else 60) }
+    }
+
+    private fun undoRecording() {
+        if (recSteps.isEmpty()) return
+        recSteps.removeAt(recSteps.lastIndex)
+        if (recSteps.lastOrNull()?.type == StepType.WAIT) recSteps.removeAt(recSteps.lastIndex)
+        recLast = 0L
+        ui.banner("↶ Dernière action annulée (${recCount()} restante(s))", OverlayController.Tone.WARN)
+    }
+
+    private fun finishRecording() {
+        val list = Store.loadScenarios(this)
+        val sc = list.firstOrNull { it.id == recScenarioId }
+        val n = recCount()
+        if (sc != null && recSteps.isNotEmpty()) {
+            sc.steps.addAll(recSteps)
+            Store.saveScenarios(this, list)
+        }
+        recSteps = mutableListOf()
+        ui.setRecording(false)
+        ui.banner(if (n > 0) "✔ $n action(s) ajoutée(s) à « ${sc?.name} »" else "Rien d’enregistré.", OverlayController.Tone.OK)
     }
 
     private fun togglePause() {
@@ -229,10 +324,49 @@ class AutomationService : AccessibilityService() {
         return ok
     }
 
+    // ------------------------------------------------------------ lecture des textes affichés
+
+    private fun norm(s: String) = s.lowercase().filter { it.isLetterOrDigit() }
+
+    /** Cherche à l'écran un élément affichant ce texte (aucune capture d'écran). Renvoie sa zone, ou null. */
+    fun findText(text: String): Rect? {
+        val target = norm(text.lines().maxByOrNull { it.length } ?: text)
+        if (target.length < 2) return null
+        val root = rootInActiveWindow ?: return null
+        var exact: Rect? = null
+        var partial: Rect? = null
+        fun walk(n: AccessibilityNodeInfo, depth: Int) {
+            if (exact != null || depth > 40) return
+            if (n.isVisibleToUser) {
+                val label = norm((n.text ?: n.contentDescription)?.toString() ?: "")
+                if (label.isNotEmpty()) {
+                    val r = Rect()
+                    n.getBoundsInScreen(r)
+                    if (!r.isEmpty) {
+                        if (label == target) exact = r
+                        else if (partial == null && label.contains(target) && label.length <= target.length * 3) partial = r
+                    }
+                }
+            }
+            for (i in 0 until n.childCount) {
+                val c = n.getChild(i) ?: continue
+                walk(c, depth + 1)
+                @Suppress("DEPRECATION") c.recycle()
+            }
+        }
+        try { walk(root, 0) } finally { @Suppress("DEPRECATION") root.recycle() }
+        return exact ?: partial
+    }
+
     // ------------------------------------------------------------ écran
 
     /** Capture l'écran (sans enregistrer de fichier). Renvoie null si impossible (écran protégé…). */
     suspend fun screenshot(): Bitmap? {
+        if (Build.VERSION.SDK_INT < 30) {
+            // Android 10 : pas de takeScreenshot(), on passe par la projection d'écran
+            lastShotError = if (ProjectionService.isActive) 0 else ERR_NO_PROJECTION
+            return ProjectionService.grab()
+        }
         for (attempt in 0 until 3) {
             val bmp = shotOnce()
             if (bmp != null) return bmp
@@ -242,6 +376,7 @@ class AutomationService : AccessibilityService() {
         return null
     }
 
+    @RequiresApi(30)
     private suspend fun shotOnce(): Bitmap? = suspendCancellableCoroutine { cont ->
         lastShotError = 0
         try {
@@ -269,11 +404,16 @@ class AutomationService : AccessibilityService() {
         }
     }
 
-    /** Appui court au point (x, y) de l'écran. Le verrou tactile est traversé le temps du geste. */
-    suspend fun tap(x: Int, y: Int): Boolean = suspendCancellableCoroutine { cont ->
-        val path = Path().apply { moveTo(x.toFloat(), y.toFloat()) }
+    suspend fun tap(x: Int, y: Int): Boolean = gesture(x, y, x, y, 60)
+
+    /** Appui (x1 = x2, y1 = y2) ou glissement. Le verrou et la bulle sont traversés le temps du geste. */
+    suspend fun gesture(x1: Int, y1: Int, x2: Int, y2: Int, durationMs: Long): Boolean = suspendCancellableCoroutine { cont ->
+        val path = Path().apply {
+            moveTo(x1.toFloat(), y1.toFloat())
+            if (x1 != x2 || y1 != y2) lineTo(x2.toFloat(), y2.toFloat())
+        }
         val gesture = GestureDescription.Builder()
-            .addStroke(GestureDescription.StrokeDescription(path, 0, 60))
+            .addStroke(GestureDescription.StrokeDescription(path, 0, durationMs))
             .build()
         ui.setTouchThrough(true)
         val accepted = dispatchGesture(gesture, object : AccessibilityService.GestureResultCallback() {

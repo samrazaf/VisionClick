@@ -52,19 +52,47 @@ class ScenarioEditor(private val act: Activity, private val onSaved: () -> Unit)
 
     fun open(existing: Scenario?) {
         val sc = existing?.let { Scenario.fromJson(it.toJson()) }
-            ?: Scenario(UUID.randomUUID().toString(), "Nouveau scénario", 1, true)
+            ?: Scenario(UUID.randomUUID().toString(), "Nouvelle tâche", 1, true)
         val desc = Describer(act)
         val (dialog, root) = fullscreen()
         val content = scrollArea(root)
 
-        content.addView(ui.label("Éditeur de scénario", 22f, Color.WHITE))
-        val nameInput = ui.input(sc.name, "Nom du scénario")
+        content.addView(ui.label("Éditeur de tâche", 22f, Color.WHITE))
+        val nameInput = ui.input(sc.name, "Nom de la tâche")
         val repeatInput = ui.numberInput(sc.repeat.toString(), "Nombre de tours (1 = une seule fois)")
         val lockCheck = ui.check("Verrouiller l’écran pendant l’exécution (évite les touches accidentelles)", sc.lockOnStart)
         content.addView(nameInput)
         content.addView(ui.label("Nombre de tours (le scénario recommence du début à chaque tour)", 12f, ui.MUTED))
         content.addView(repeatInput)
         content.addView(lockCheck)
+
+        // enchaînement : que faire quand cette tâche est terminée / échoue
+        content.addView(ui.sectionTitle("Enchaînement"))
+        val allSc = Store.loadScenarios(act)
+        fun nextName(id: String) = when {
+            id.isBlank() -> "aucune (s’arrêter)"
+            id == sc.id -> "cette tâche (recommencer)"
+            else -> allSc.firstOrNull { it.id == id }?.name ?: "(tâche supprimée)"
+        }
+        val doneBtn = ui.actionButton("", false) {}
+        val failBtn = ui.actionButton("", false) {}
+        fun refreshChain() {
+            doneBtn.text = "Quand elle est terminée → ${nextName(sc.nextOnDone)}"
+            failBtn.text = "Si elle échoue → ${nextName(sc.nextOnFail)}"
+        }
+        fun chooseNext(title: String, onPick: (String) -> Unit) {
+            val others = allSc.filter { it.id != sc.id }
+            val ids = listOf("", sc.id) + others.map { it.id }
+            val labels = listOf("Aucune (s’arrêter)", "Cette tâche (recommencer)") + others.map { it.name }
+            AlertDialog.Builder(act).setTitle(title)
+                .setItems(labels.toTypedArray()) { _, w -> onPick(ids[w]); refreshChain() }.show()
+        }
+        doneBtn.setOnClickListener { chooseNext("Quand cette tâche est terminée, lancer :") { sc.nextOnDone = it } }
+        failBtn.setOnClickListener { chooseNext("Si cette tâche échoue, lancer :") { sc.nextOnFail = it } }
+        refreshChain()
+        content.addView(doneBtn)
+        content.addView(failBtn)
+        content.addView(ui.label("« Échoue » = bouton toujours introuvable après les nouvelles vérifications, ou règle « Arrêter ».", 12f, ui.MUTED))
 
         content.addView(ui.sectionTitle("Étapes"))
         val stepsBox = LinearLayout(act).apply { orientation = LinearLayout.VERTICAL }
@@ -102,7 +130,7 @@ class ScenarioEditor(private val act: Activity, private val onSaved: () -> Unit)
             ui.actionButton("ANNULER", false) { dialog.dismiss() },
             ui.actionButton("ENREGISTRER", true) {
                 val name = nameInput.text.toString().trim()
-                if (name.isEmpty()) { toast("Donne un nom au scénario."); return@actionButton }
+                if (name.isEmpty()) { toast("Donne un nom à la tâche."); return@actionButton }
                 sc.name = name
                 sc.repeat = repeatInput.text.toString().toIntOrNull()?.coerceIn(1, 999) ?: 1
                 sc.lockOnStart = lockCheck.isChecked
@@ -121,6 +149,8 @@ class ScenarioEditor(private val act: Activity, private val onSaved: () -> Unit)
         StepType.WAIT -> "Attendre (3, 5, 10 s ou libre)"
         StepType.OPEN_APP -> "Ouvrir une application"
         StepType.BACK_APP -> "Revenir à l’application précédente"
+        StepType.TAP -> "Appui à une position (x, y)"
+        StepType.SWIPE -> "Glissement (de x, y vers x, y)"
     }
 
     private fun editStep(initial: Step?, onDone: (Step) -> Unit) {
@@ -133,16 +163,20 @@ class ScenarioEditor(private val act: Activity, private val onSaved: () -> Unit)
         var secondsInput: EditText? = null
         var timeoutInput: EditText? = null
         var confirmCheck: android.widget.CheckBox? = null
+        var coordInputs: List<EditText> = emptyList()
 
         fun sync() {
             secondsInput?.text?.toString()?.toIntOrNull()?.let { st.seconds = it.coerceIn(0, 3600) }
             timeoutInput?.text?.toString()?.toIntOrNull()?.let { st.timeoutSec = it.coerceIn(0, 3600) }
             confirmCheck?.let { st.confirm = it.isChecked }
+            fun v(i: Int) = coordInputs.getOrNull(i)?.text?.toString()?.toIntOrNull() ?: 0
+            if (coordInputs.size >= 2) { st.x = v(0); st.y = v(1) }
+            if (coordInputs.size >= 4) { st.x2 = v(2); st.y2 = v(3) }
         }
 
         fun render() {
             content.removeAllViews()
-            secondsInput = null; timeoutInput = null; confirmCheck = null
+            secondsInput = null; timeoutInput = null; confirmCheck = null; coordInputs = emptyList()
             content.addView(ui.label("Éditeur d’étape", 22f, Color.WHITE))
             content.addView(ui.actionButton("Type : ${typeLabel(st.type)}", false) {
                 sync()
@@ -178,6 +212,18 @@ class ScenarioEditor(private val act: Activity, private val onSaved: () -> Unit)
                     ))
                     content.addView(ui.label("Temps laissé à l’application pour s’afficher (secondes)", 13f, ui.MUTED))
                     val inp = ui.numberInput(st.seconds.toString(), "Secondes"); secondsInput = inp; content.addView(inp)
+                }
+                StepType.TAP, StepType.SWIPE -> {
+                    val swipe = st.type == StepType.SWIPE
+                    content.addView(ui.label(
+                        if (swipe) "Point de départ puis point d’arrivée (pixels de l’écran) :" else "Position de l’appui (pixels de l’écran) :",
+                        13f, ui.MUTED
+                    ))
+                    val list = mutableListOf(ui.numberInput(st.x.toString(), "x"), ui.numberInput(st.y.toString(), "y"))
+                    if (swipe) { list.add(ui.numberInput(st.x2.toString(), "x d’arrivée")); list.add(ui.numberInput(st.y2.toString(), "y d’arrivée")) }
+                    list.forEach { content.addView(it) }
+                    coordInputs = list
+                    content.addView(ui.label("Astuce : le bouton « ENREGISTRER » d’une tâche remplit ces valeurs tout seul.", 12f, ui.MUTED))
                 }
                 StepType.CONDITION -> {
                     val tname = templates.firstOrNull { it.id == st.templateId }?.displayName ?: "(choisir)"
