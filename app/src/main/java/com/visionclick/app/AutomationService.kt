@@ -406,32 +406,64 @@ class AutomationService : AccessibilityService() {
 
     suspend fun tap(x: Int, y: Int): Boolean = gesture(x, y, x, y, 60)
 
-    /** Appui (x1 = x2, y1 = y2) ou glissement. Le verrou et la bulle sont traversés le temps du geste. */
-    suspend fun gesture(x1: Int, y1: Int, x2: Int, y2: Int, durationMs: Long): Boolean = suspendCancellableCoroutine { cont ->
-        val path = Path().apply {
-            moveTo(x1.toFloat(), y1.toFloat())
-            if (x1 != x2 || y1 != y2) lineTo(x2.toFloat(), y2.toFloat())
-        }
-        val gesture = GestureDescription.Builder()
-            .addStroke(GestureDescription.StrokeDescription(path, 0, durationMs))
-            .build()
+    /**
+     * Appui (x1 = x2, y1 = y2) ou glissement. La bulle et le verrou deviennent « non tactiles » le temps du geste ;
+     * on attend que cela soit appliqué AVANT d'envoyer le geste, sinon il serait absorbé par ces fenêtres.
+     * Si Android refuse le geste, on essaie un clic « accessibilité » sur l'élément cliquable sous le point.
+     */
+    suspend fun gesture(x1: Int, y1: Int, x2: Int, y2: Int, durationMs: Long): Boolean {
         ui.setTouchThrough(true)
-        val accepted = dispatchGesture(gesture, object : AccessibilityService.GestureResultCallback() {
-            override fun onCompleted(g: GestureDescription?) {
-                ui.setTouchThrough(false)
-                if (cont.isActive) cont.resume(true)
-            }
-
-            override fun onCancelled(g: GestureDescription?) {
-                ui.setTouchThrough(false)
-                if (cont.isActive) cont.resume(false)
-            }
-        }, null)
-        if (!accepted) {
+        try {
+            delay(150)
+            val ok = dispatchOnce(x1, y1, x2, y2, durationMs)
+            if (!ok && x1 == x2 && y1 == y2) return clickNodeAt(x1, y1)
+            return ok
+        } finally {
             ui.setTouchThrough(false)
-            if (cont.isActive) cont.resume(false)
         }
-        cont.invokeOnCancellation { ui.setTouchThrough(false) }
+    }
+
+    private suspend fun dispatchOnce(x1: Int, y1: Int, x2: Int, y2: Int, durationMs: Long): Boolean =
+        suspendCancellableCoroutine { cont ->
+            val path = Path().apply {
+                moveTo(x1.toFloat(), y1.toFloat())
+                if (x1 != x2 || y1 != y2) lineTo(x2.toFloat(), y2.toFloat())
+            }
+            val gesture = GestureDescription.Builder()
+                .addStroke(GestureDescription.StrokeDescription(path, 0, durationMs))
+                .build()
+            val accepted = dispatchGesture(gesture, object : AccessibilityService.GestureResultCallback() {
+                override fun onCompleted(g: GestureDescription?) { if (cont.isActive) cont.resume(true) }
+                override fun onCancelled(g: GestureDescription?) { if (cont.isActive) cont.resume(false) }
+            }, null)
+            if (!accepted && cont.isActive) cont.resume(false)
+        }
+
+    /** Plan B : ACTION_CLICK sur le plus petit élément cliquable contenant le point. */
+    @Suppress("DEPRECATION")
+    private fun clickNodeAt(x: Int, y: Int): Boolean {
+        val root = rootInActiveWindow ?: return false
+        var best: AccessibilityNodeInfo? = null
+        var bestArea = Long.MAX_VALUE
+        fun walk(n: AccessibilityNodeInfo, depth: Int) {
+            if (depth > 40) return
+            val r = Rect()
+            n.getBoundsInScreen(r)
+            if (n.isVisibleToUser && n.isClickable && r.contains(x, y)) {
+                val area = r.width().toLong() * r.height()
+                if (area < bestArea) { best?.recycle(); best = AccessibilityNodeInfo.obtain(n); bestArea = area }
+            }
+            for (i in 0 until n.childCount) {
+                val c = n.getChild(i) ?: continue
+                walk(c, depth + 1)
+                c.recycle()
+            }
+        }
+        try { walk(root, 0) } finally { root.recycle() }
+        val target = best ?: return false
+        val ok = target.performAction(AccessibilityNodeInfo.ACTION_CLICK)
+        target.recycle()
+        return ok
     }
 
     // ------------------------------------------------------------ notification

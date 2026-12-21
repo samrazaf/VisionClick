@@ -281,7 +281,7 @@ class ScenarioEngine(
         }
         awaitNotPaused()
         val ok = svc.tap(rect.centerX(), rect.centerY())
-        ui.banner(if (ok) "👆 Clic sur « $label »" else "⚠ Clic refusé par Android", if (ok) T.OK else T.ERROR)
+        ui.banner(if (ok) "👆 Clic sur « $label » en (${rect.centerX()}, ${rect.centerY()})" else "⚠ Clic refusé par Android en (${rect.centerX()}, ${rect.centerY()})", if (ok) T.OK else T.ERROR)
         sleepMs(700)
         return if (ok) ClickOutcome.CLICKED else ClickOutcome.FAILED
     }
